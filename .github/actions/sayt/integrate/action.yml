@@ -169,10 +169,36 @@ runs:
       with:
         distro-path: ${{ inputs.distro-path }}
 
+    # sayt/install's cache restores the mise data dir, mise binary included,
+    # under a key that does not follow this pin. After a bump it brings the old
+    # binary back on every run, and mise-action then runs `mise self-update`,
+    # whose GitHub API calls fail with 403 once many jobs start together. With
+    # no binary there, mise-action downloads the pinned release asset instead.
+    - name: Drop a mise of another version
+      id: mise-pin
+      shell: bash
+      env:
+        MISE_PIN: 2026.12.0
+      run: |
+        echo "version=$MISE_PIN" >> "$GITHUB_OUTPUT"
+        # mise-action's own lookup of the data dir.
+        dir="${MISE_DATA_DIR:-}"
+        if [ -z "$dir" ] && [ -n "${XDG_DATA_HOME:-}" ]; then dir="$XDG_DATA_HOME/mise"; fi
+        if [ -z "$dir" ] && [ "$RUNNER_OS" = "Windows" ] && [ -n "${LOCALAPPDATA:-}" ]; then dir="$LOCALAPPDATA/mise"; fi
+        dir="${dir:-$HOME/.local/share/mise}"
+        for bin in "$dir/bin/mise" "$dir/bin/mise.exe"; do
+          [ -e "$bin" ] || continue
+          have=$("$bin" --version 2>/dev/null | awk '{print $1}') || have=""
+          if [ "$have" != "$MISE_PIN" ]; then
+            echo "Dropping mise ${have:-of unknown version} at $bin (pin: $MISE_PIN)"
+            rm -f "$bin"
+          fi
+        done
+
     - name: Install mise
       uses: jdx/mise-action@v4
       with:
-        version: 2026.12.0
+        version: ${{ steps.mise-pin.outputs.version }}
 
     # Pin worktree mtimes to a fixed instant before any build, after the
     # installs so generated files are covered too, for deterministic

@@ -19,6 +19,9 @@ def main [] {
 	test_github_keeps_the_cache_gate
 	test_act_runs_without_remote_caches
 	test_github_passes_flags_through
+	test_a_stale_mise_is_dropped
+	test_the_pinned_mise_is_kept
+	test_no_mise_still_outputs_the_pin
 
 	print "\nAll sayt/integrate action tests passed!"
 }
@@ -91,5 +94,50 @@ def test_act_runs_without_remote_caches [] {
 def test_github_passes_flags_through [] {
 	print "  GitHub passes flags through"
 	assert equal (invoke {}) ["integrate" "--with-host-env"]
+	print "    PASS"
+}
+
+# Runs "Drop a mise of another version" against a stub mise that reports
+# `have`, or with no mise at all when `have` is empty. Returns whether the
+# binary is still there and the version the step outputs for mise-action.
+def drop-stale-mise [have: string, pin: string]: nothing -> record {
+	let dir = (mktemp -d)
+	let script = (step-script "Drop a mise of another version" $dir)
+	let data = ($dir | path join "mise")
+	let bin = ($data | path join "bin" "mise")
+	if $have != "" {
+		mkdir ($data | path join "bin")
+		$"#!/bin/sh\necho '($have) linux-x64 \(2026-01-01\)'\n" | save -f $bin
+		^chmod +x $bin
+	}
+	let out = ($dir | path join "github_output")
+	touch $out
+	let result = (as-case { MISE_PIN: $pin, MISE_DATA_DIR: $data, RUNNER_OS: "Linux", GITHUB_OUTPUT: $out } {
+		^/bin/bash $script | complete
+	})
+	assert equal $result.exit_code 0 $result.stderr
+	let kept = ($bin | path exists)
+	let version = (open --raw $out | lines | where {|l| $l | str starts-with "version=" } | first | str replace "version=" "")
+	rm -rf $dir
+	{ kept: $kept, version: $version }
+}
+
+# A cache sayt/install restored after a pin bump holds the old mise;
+# mise-action would self-update it through the rate-limited GitHub API.
+def test_a_stale_mise_is_dropped [] {
+	print "  a mise of another version is dropped"
+	assert equal (drop-stale-mise "2026.8.11" "2026.12.0") { kept: false, version: "2026.12.0" }
+	print "    PASS"
+}
+
+def test_the_pinned_mise_is_kept [] {
+	print "  the pinned mise is kept"
+	assert equal (drop-stale-mise "2026.12.0" "2026.12.0") { kept: true, version: "2026.12.0" }
+	print "    PASS"
+}
+
+def test_no_mise_still_outputs_the_pin [] {
+	print "  no mise still outputs the pin"
+	assert equal (drop-stale-mise "" "2026.12.0") { kept: false, version: "2026.12.0" }
 	print "    PASS"
 }
